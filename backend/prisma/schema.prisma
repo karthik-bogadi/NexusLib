@@ -1,0 +1,500 @@
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DATABASE_URL_POOLED")
+}
+
+enum UserRole {
+  ADMIN
+  STUDENT
+  FACULTY
+}
+
+enum CopyStatus {
+  AVAILABLE
+  BORROWED
+  LOST
+  MAINTENANCE
+}
+
+enum LoanStatus {
+  ACTIVE
+  RETURNED
+  OVERDUE
+}
+
+model HealthCheck {
+  id        String   @id @default(cuid())
+  createdAt DateTime @default(now())
+}
+
+model Book {
+  id              String     @id @default(cuid())
+  title           String
+  author          String
+  isbn            String?    @unique
+  description     String
+  category        String
+  subjects        String[]
+  keywords        String[]
+  level           String?
+  publisher       String?
+  publishedYear   Int?
+  edition         String?
+  coverImageUrl   String?
+  shelfLocation   String?
+  totalCopies     Int        @default(1)
+  availableCopies Int        @default(1)
+  isSample        Boolean    @default(false)
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
+  copies          BookCopy[]
+  analyticsEvents AnalyticsEvent[]
+
+  @@index([title])
+  @@index([author])
+  @@index([category])
+  @@index([level])
+  @@index([availableCopies])
+}
+
+model User {
+  id                   String              @id @default(cuid())
+  name                 String
+  email                String              @unique
+  passwordHash         String
+  role                 UserRole            @default(STUDENT)
+  memberId             String?             @unique
+  department           String?
+  designation          String?
+  researchInterests    String[]            @default([])
+  isActive             Boolean             @default(true)
+  createdAt            DateTime            @default(now())
+  updatedAt            DateTime            @updatedAt
+  borrowTransactions   BorrowTransaction[] @relation("BorrowerLoans")
+  issuedTransactions   BorrowTransaction[] @relation("IssuedByAdmin")
+  returnedTransactions BorrowTransaction[] @relation("ReturnedByAdmin")
+  analyticsEvents          AnalyticsEvent[]
+  presenceSessions         ActivePresenceSession[]
+  resourceBorrows          ResourceBorrowTransaction[] @relation("ResourceBorrower")
+  resourceApprovals        ResourceBorrowTransaction[] @relation("ResourceApprover")
+  resourceIssues           ResourceBorrowTransaction[] @relation("ResourceIssuer")
+  resourceReturns          ResourceBorrowTransaction[] @relation("ResourceReturner")
+  resourceAuditLogs        ResourceAuditLog[]
+  copyLocationHistory      BookCopyLocationHistory[]   @relation("LocationChangedBy")
+  researchProfile          StudentResearchProfile?
+  researchSessions         ResearchSession[]
+
+  @@index([role])
+  @@index([isActive])
+}
+
+model BookCopy {
+  id           String              @id @default(cuid())
+  bookId       String
+  copyCode     String              @unique
+  qrToken      String              @unique
+  status       CopyStatus          @default(AVAILABLE)
+  condition    String?
+  notes        String?
+  createdAt    DateTime            @default(now())
+  updatedAt    DateTime            @updatedAt
+  book            Book                      @relation(fields: [bookId], references: [id], onDelete: Cascade)
+  transactions    BorrowTransaction[]
+  shelfSlot       ShelfSlot?
+  locationHistory BookCopyLocationHistory[]
+
+  @@index([bookId])
+  @@index([status])
+}
+
+model BorrowTransaction {
+  id           String     @id @default(cuid())
+  bookCopyId   String
+  borrowerId   String
+  issuedById   String?
+  returnedById String?
+  status       LoanStatus @default(ACTIVE)
+  issuedAt     DateTime   @default(now())
+  dueDate      DateTime
+  returnedAt   DateTime?
+  notes        String?
+  createdAt    DateTime   @default(now())
+  updatedAt    DateTime   @updatedAt
+  bookCopy     BookCopy   @relation(fields: [bookCopyId], references: [id], onDelete: Restrict)
+  borrower     User       @relation("BorrowerLoans", fields: [borrowerId], references: [id], onDelete: Restrict)
+  issuedBy     User?      @relation("IssuedByAdmin", fields: [issuedById], references: [id], onDelete: SetNull)
+  returnedBy   User?      @relation("ReturnedByAdmin", fields: [returnedById], references: [id], onDelete: SetNull)
+
+  @@index([bookCopyId, status])
+  @@index([borrowerId, status])
+  @@index([dueDate])
+}
+
+model CirculationPolicy {
+  id               String   @id @default(cuid())
+  role             UserRole @unique
+  loanDurationDays Int      @default(14)
+  maxActiveLoans   Int?
+  updatedAt        DateTime @updatedAt
+}
+
+enum AnalyticsEventType {
+  SEARCH
+  ZERO_RESULT_SEARCH
+  BOOK_VIEW
+  CATEGORY_INTERACT
+}
+
+model AnalyticsEvent {
+  id          String             @id @default(cuid())
+  eventType   AnalyticsEventType
+  userId      String?
+  userRole    UserRole?
+  sessionKey  String?
+  bookId      String?
+  query       String?
+  category    String?
+  subject     String?
+  resultCount Int?
+  hourOfDay   Int
+  dayOfWeek   Int
+  createdAt   DateTime           @default(now())
+  book        Book?              @relation(fields: [bookId], references: [id], onDelete: Cascade)
+  user        User?              @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([eventType, createdAt])
+  @@index([bookId, eventType, createdAt])
+  @@index([userRole, createdAt])
+  @@index([category, createdAt])
+  @@index([createdAt])
+}
+
+model ActivePresenceSession {
+  sessionKey   String    @id
+  userId       String?
+  userRole     UserRole?
+  isMember     Boolean   @default(false)
+  lastActiveAt DateTime  @default(now())
+  expiresAt    DateTime
+  user         User?     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([lastActiveAt])
+  @@index([expiresAt])
+  @@index([userId, expiresAt])
+}
+
+// ============================================================
+// Beyond Books — Independent Resource & Equipment Borrowing
+// ============================================================
+
+enum ResourceCopyStatus {
+  AVAILABLE
+  BORROWED
+  MAINTENANCE
+  LOST
+  DAMAGED
+}
+
+enum ResourceTransactionStatus {
+  REQUESTED
+  APPROVED
+  ISSUED
+  RETURNED
+  REJECTED
+  CANCELLED
+}
+
+enum ResourceDepositStatus {
+  NOT_REQUIRED
+  PENDING
+  HELD
+  REFUND_PENDING
+  REFUNDED
+  FORFEITED
+}
+
+enum ResourceChargeStatus {
+  NOT_APPLICABLE
+  PENDING
+  APPROVED
+  SETTLED
+}
+
+model ResourceCategory {
+  id          String     @id @default(cuid())
+  name        String     @unique
+  slug        String     @unique
+  description String?
+  createdAt   DateTime   @default(now())
+  updatedAt   DateTime   @updatedAt
+  resources   Resource[]
+}
+
+model Resource {
+  id                  String                      @id @default(cuid())
+  categoryId          String
+  name                String
+  description         String
+  imageUrl            String?
+  isFree              Boolean                     @default(true)
+  borrowingFee        Float                       @default(0)
+  depositRequired     Boolean                     @default(false)
+  refundableDeposit   Float                       @default(0)
+  latePenaltyPerHour  Float                       @default(0)
+  damageCharge        Float                       @default(0)
+  lostReplacementCost Float                       @default(0)
+  durationHours       Int                         @default(24)
+  dueSoonHours        Int                         @default(4)
+  requiresApproval    Boolean                     @default(false)
+  eligibleRoles       UserRole[]
+  totalQuantity       Int                         @default(0)
+  availableQuantity   Int                         @default(0)
+  isArchived          Boolean                     @default(false)
+  createdAt           DateTime                    @default(now())
+  updatedAt           DateTime                    @updatedAt
+  category            ResourceCategory            @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  copies              ResourceCopy[]
+  transactions        ResourceBorrowTransaction[]
+
+  @@index([categoryId])
+  @@index([isArchived])
+  @@index([availableQuantity])
+}
+
+model ResourceCopy {
+  id           String                      @id @default(cuid())
+  resourceId   String
+  copyCode     String                      @unique
+  status       ResourceCopyStatus          @default(AVAILABLE)
+  condition    String?
+  notes        String?
+  createdAt    DateTime                    @default(now())
+  updatedAt    DateTime                    @updatedAt
+  resource     Resource                    @relation(fields: [resourceId], references: [id], onDelete: Cascade)
+  transactions ResourceBorrowTransaction[]
+
+  @@index([resourceId, status])
+}
+
+model ResourceBorrowTransaction {
+  id                 String                    @id @default(cuid())
+  resourceId         String
+  resourceCopyId     String?
+  borrowerId         String
+  approvedById       String?
+  issuedById         String?
+  returnedById       String?
+  status             ResourceTransactionStatus @default(REQUESTED)
+  requestedAt        DateTime                  @default(now())
+  approvedAt         DateTime?
+  issuedAt           DateTime?
+  dueAt              DateTime?
+  returnedAt         DateTime?
+  returnCondition    String?
+  notes              String?
+  depositAmount      Float                     @default(0)
+  depositStatus      ResourceDepositStatus     @default(NOT_REQUIRED)
+  borrowingFeeAmount Float                     @default(0)
+  penaltyAmount      Float                     @default(0)
+  damageAmount       Float                     @default(0)
+  chargeStatus       ResourceChargeStatus      @default(NOT_APPLICABLE)
+  createdAt          DateTime                  @default(now())
+  updatedAt          DateTime                  @updatedAt
+  resource           Resource                  @relation(fields: [resourceId], references: [id], onDelete: Restrict)
+  resourceCopy       ResourceCopy?             @relation(fields: [resourceCopyId], references: [id], onDelete: Restrict)
+  borrower           User                      @relation("ResourceBorrower", fields: [borrowerId], references: [id], onDelete: Restrict)
+  approvedBy         User?                     @relation("ResourceApprover", fields: [approvedById], references: [id], onDelete: SetNull)
+  issuedBy           User?                     @relation("ResourceIssuer", fields: [issuedById], references: [id], onDelete: SetNull)
+  returnedBy         User?                     @relation("ResourceReturner", fields: [returnedById], references: [id], onDelete: SetNull)
+  auditLogs          ResourceAuditLog[]
+
+  @@index([borrowerId, status])
+  @@index([resourceId, status])
+  @@index([resourceCopyId, status])
+  @@index([dueAt])
+}
+
+model ResourceAuditLog {
+  id            String                     @id @default(cuid())
+  transactionId String?
+  resourceId    String?
+  actorId       String
+  action        String
+  details       String
+  createdAt     DateTime                   @default(now())
+  transaction   ResourceBorrowTransaction? @relation(fields: [transactionId], references: [id], onDelete: Cascade)
+  actor         User                       @relation(fields: [actorId], references: [id], onDelete: Restrict)
+
+  @@index([transactionId])
+  @@index([resourceId])
+  @@index([createdAt])
+}
+
+// ============================================================
+// Smart Book Locator & Digital Library Shelf Hierarchy
+// ============================================================
+
+model LibraryBuilding {
+  id            String         @id @default(cuid())
+  name          String         @unique
+  code          String         @unique
+  description   String?
+  entranceLabel String?
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @updatedAt
+  floors        LibraryFloor[]
+}
+
+model LibraryFloor {
+  id            String           @id @default(cuid())
+  buildingId    String
+  name          String
+  code          String
+  floorNumber   Int              @default(0)
+  levelLabel    String?
+  mapWidth      Int              @default(100)
+  mapHeight     Int              @default(100)
+  entranceX     Int?
+  entranceY     Int?
+  routeNotes    String?
+  createdAt     DateTime         @default(now())
+  updatedAt     DateTime         @updatedAt
+  building      LibraryBuilding  @relation(fields: [buildingId], references: [id], onDelete: Cascade)
+  sections      LibrarySection[]
+
+  @@unique([buildingId, code])
+  @@index([buildingId, floorNumber])
+}
+
+model LibrarySection {
+  id           String        @id @default(cuid())
+  floorId      String
+  name         String
+  code         String
+  categoryName String?
+  colorHex     String?
+  x            Int?
+  y            Int?
+  width        Int?
+  height       Int?
+  description  String?
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+  floor        LibraryFloor  @relation(fields: [floorId], references: [id], onDelete: Cascade)
+  racks        LibraryRack[]
+
+  @@unique([floorId, code])
+  @@index([categoryName])
+}
+
+model LibraryRack {
+  id           String         @id @default(cuid())
+  sectionId    String
+  code         String
+  name         String
+  aisleLabel   String?
+  mapX         Int?
+  mapY         Int?
+  mapWidth     Int?
+  mapHeight    Int?
+  orientation  String?
+  displayOrder Int            @default(1)
+  createdAt    DateTime       @default(now())
+  updatedAt    DateTime       @updatedAt
+  section      LibrarySection @relation(fields: [sectionId], references: [id], onDelete: Cascade)
+  shelves      LibraryShelf[]
+
+  @@unique([sectionId, code])
+  @@index([sectionId, displayOrder])
+}
+
+model LibraryShelf {
+  id           String      @id @default(cuid())
+  rackId       String
+  code         String
+  name         String
+  levelNumber  Int         @default(1)
+  categoryName String?
+  capacity     Int         @default(20)
+  qrToken      String      @unique
+  displayOrder Int         @default(1)
+  createdAt    DateTime    @default(now())
+  updatedAt    DateTime    @updatedAt
+  rack         LibraryRack @relation(fields: [rackId], references: [id], onDelete: Cascade)
+  slots        ShelfSlot[]
+
+  @@unique([rackId, code])
+  @@index([rackId, levelNumber])
+  @@index([categoryName])
+}
+
+model ShelfSlot {
+  id           String    @id @default(cuid())
+  shelfId      String
+  slotNumber   Int
+  slotCode     String
+  displayOrder Int       @default(1)
+  bookCopyId   String?   @unique
+  isActive     Boolean   @default(true)
+  notes        String?
+  assignedAt   DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+  shelf        LibraryShelf @relation(fields: [shelfId], references: [id], onDelete: Cascade)
+  bookCopy     BookCopy?    @relation(fields: [bookCopyId], references: [id], onDelete: SetNull)
+
+  @@unique([shelfId, slotNumber])
+  @@unique([shelfId, slotCode])
+  @@index([shelfId, displayOrder])
+}
+
+model BookCopyLocationHistory {
+  id            String     @id @default(cuid())
+  bookCopyId    String
+  slotId        String?
+  action        String
+  locationLabel String
+  performedById String?
+  notes         String?
+  createdAt     DateTime   @default(now())
+  bookCopy      BookCopy   @relation(fields: [bookCopyId], references: [id], onDelete: Cascade)
+  performedBy   User?      @relation("LocationChangedBy", fields: [performedById], references: [id], onDelete: SetNull)
+
+  @@index([bookCopyId, createdAt])
+  @@index([createdAt])
+}
+
+// ============================================================
+// Nexus Research Compass — Research Profiles & Discovery Sessions
+// ============================================================
+
+model StudentResearchProfile {
+  id               String   @id @default(cuid())
+  userId           String   @unique
+  interests        String[] @default([])
+  academicLevel    String?
+  preferredDomains String[] @default([])
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+  user             User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model ResearchSession {
+  id              String   @id @default(cuid())
+  userId          String?
+  query           String
+  language        String   @default("en")
+  interestProfile Json
+  resultPayload   Json
+  createdAt       DateTime @default(now())
+  user            User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([userId, createdAt])
+  @@index([createdAt])
+}
