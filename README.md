@@ -16,11 +16,6 @@
   <img src="https://img.shields.io/badge/Groq-AI-F55036?style=for-the-badge" />
 </p>
 
-<p align="center">
-  <strong>Developed by Team Bite and Bind</strong><br/>
-  Prasad V. Potluri Siddhartha Institute of Technology (PVPSIT)
-</p>
-
 ---
 
 ## 🌟 Overview
